@@ -53,7 +53,10 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         if gallery is None:
             return
         connection.send_message(
-            websocket_api.event_message(msg["id"], {"history": gallery.history, "current": gallery.current})
+            websocket_api.event_message(
+                msg["id"],
+                {"history": gallery.history, "current": gallery.current, "follow": gallery.follow, "art": gallery.art},
+            )
         )
 
     connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_UPDATED.format(entry_id=entry_id), send)

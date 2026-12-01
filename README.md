@@ -12,6 +12,7 @@ Show pictures, GIFs and scrolling text on a Divoom Pixoo 64 flashed with ESPHome
 - The last 40 things shown stay in a history list: tap one to show it again, hold it to remove it.
 - Texts scroll on the display itself, smoothly and with no length limit beyond 120 characters.
 - The display gets its picture back after a power cut.
+- Pick a media player in the card, and the display shows the album art of what it plays.
 
 It has two parts: an ESPHome package for the display, and a Home Assistant integration with a dashboard card built in.
 
@@ -71,6 +72,16 @@ type: custom:esphome-pixoo-gallery-card
 
 With more than one display, add `entry_id:` with the integration entry's ID.
 
+## Album art
+
+The card has an **Album art from** list with every media player in Home Assistant. Pick one, and while it plays the display shows the artwork of the current track, changing with every new track. Pick **Off** to stop.
+
+- Paused keeps the art. When the player turns off, goes idle or goes to standby, the display goes back to what it showed before, or clears if it showed nothing. It shows the art again when the player starts playing.
+- Showing or clearing anything else, from the card or an action, stops following the player.
+- Album art doesn't go into the history and doesn't turn the display's light on, so an automation that turns the display off at night still wins.
+
+To switch players from an automation, use `esphome_pixoo_gallery.follow` with a `media_player`, or with none to stop.
+
 ## Actions
 
 | Action | Does |
@@ -78,6 +89,7 @@ With more than one display, add `entry_id:` with the integration entry's ID.
 | `esphome_pixoo_gallery.show` | Shows a `url`, a `media` item or a `text` with a `color` |
 | `esphome_pixoo_gallery.forget` | Removes one entry from the history, by its `key` |
 | `esphome_pixoo_gallery.clear` | Stops showing the picture |
+| `esphome_pixoo_gallery.follow` | Shows the album art of a `media_player` while it plays, or stops with none |
 
 For example, in an automation:
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import io
 from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+import voluptuous as vol
 from aiohttp import FormData
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -147,3 +149,236 @@ def test_device_entry_ids_prefers_single_entry() -> None:
     assert _device_entry_ids(SimpleNamespace(config_entry_id="new", config_entries={"old"})) == ["new"]
     assert _device_entry_ids(SimpleNamespace(config_entry_id=None, config_entries={"old"})) == []
     assert _device_entry_ids(SimpleNamespace(config_entries={"old"})) == ["old"]
+
+
+def png(color: tuple[int, int, int]) -> bytes:
+    data = io.BytesIO()
+    Image.new("RGB", (10, 10), color).save(data, format="PNG")
+    return data.getvalue()
+
+
+async def settle(hass: HomeAssistant, freezer) -> None:
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def follow(hass: HomeAssistant, player: str | None = "media_player.living_room") -> None:
+    await hass.services.async_call(DOMAIN, "follow", {"media_player": player}, blocking=True)
+
+
+@pytest.fixture
+def artwork(monkeypatch) -> list[str]:
+    """Stand in for the player's artwork: each call returns a picture and records which one."""
+    fetched: list[str] = []
+
+    async def fake(self):
+        picture = self.hass.states.get(self.entity_id).attributes["entity_picture"]
+        fetched.append(picture)
+        return png((255, 0, 0))
+
+    monkeypatch.setattr("custom_components.esphome_pixoo_gallery.art.ArtFollower._artwork", fake)
+    return fetched
+
+
+async def test_album_art_follows_the_player(
+    hass: HomeAssistant, esphome_device, esphome_calls, artwork, freezer
+) -> None:
+    entry = await add_display(hass, esphome_device)
+    await hass.services.async_call(DOMAIN, "show", {"text": "Before"}, blocking=True)
+    gallery = entry.runtime_data
+    before = gallery.current
+    await follow(hass)
+    assert gallery.follow == "media_player.living_room"
+
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/1"})
+    await settle(hass, freezer)
+    assert artwork == ["/art/1"]
+    assert gallery.art
+    assert gallery.current is None
+    assert esphome_calls[-1].service == "pixoo64_show"
+    assert len(gallery.history) == 1
+
+    # Position updates don't fetch the art again, a new track does.
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/1", "media_position": 5})
+    await settle(hass, freezer)
+    hass.states.async_set("media_player.living_room", "paused", {"entity_picture": "/art/1"})
+    await settle(hass, freezer)
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/2"})
+    await settle(hass, freezer)
+    assert artwork == ["/art/1", "/art/2"]
+    assert gallery.art
+
+    # Stopping brings the earlier picture back, without turning the light on, and keeps following.
+    lights: list[ServiceCall] = []
+
+    async def light_on(call: ServiceCall) -> None:
+        lights.append(call)
+
+    hass.services.async_register("light", "turn_on", light_on)
+    sent = len(esphome_calls)
+    hass.states.async_set("media_player.living_room", "idle", {})
+    await settle(hass, freezer)
+    assert not gallery.art
+    assert gallery.current == before
+    assert len(esphome_calls) == sent + 1
+    assert lights == []
+    assert gallery.follow == "media_player.living_room"
+
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/3"})
+    await settle(hass, freezer)
+    assert gallery.art
+
+
+async def test_following_survives_a_reload(hass: HomeAssistant, esphome_device, artwork, freezer) -> None:
+    entry = await add_display(hass, esphome_device)
+    await follow(hass)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.follow == "media_player.living_room"
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/1"})
+    await settle(hass, freezer)
+    assert entry.runtime_data.art
+
+
+async def test_choosing_off_restores_and_stops(
+    hass: HomeAssistant, esphome_device, esphome_calls, artwork, freezer
+) -> None:
+    entry = await add_display(hass, esphome_device)
+    await follow(hass)
+    gallery = entry.runtime_data
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/1"})
+    await settle(hass, freezer)
+    assert gallery.art
+
+    await follow(hass, None)
+    # Nothing was shown before the art, so the display is cleared.
+    assert gallery.follow is None
+    assert not gallery.art
+    assert not gallery.showing
+    assert esphome_calls[-1].service == "pixoo64_clear"
+
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/2"})
+    await settle(hass, freezer)
+    assert artwork == ["/art/1"]
+
+
+async def test_showing_something_by_hand_stops_following(hass: HomeAssistant, esphome_device, artwork, freezer) -> None:
+    entry = await add_display(hass, esphome_device)
+    await follow(hass)
+    gallery = entry.runtime_data
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/1"})
+    await settle(hass, freezer)
+    await hass.services.async_call(DOMAIN, "show", {"text": "Hi"}, blocking=True)
+    assert not gallery.art
+    assert gallery.follow is None
+
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/2"})
+    await settle(hass, freezer)
+    assert not gallery.art
+    assert artwork == ["/art/1"]
+
+
+async def test_switching_players(hass: HomeAssistant, esphome_device, artwork, freezer) -> None:
+    entry = await add_display(hass, esphome_device)
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/living"})
+    hass.states.async_set("media_player.kitchen", "playing", {"entity_picture": "/art/kitchen"})
+    await follow(hass)
+    await settle(hass, freezer)
+    await follow(hass, "media_player.kitchen")
+    await settle(hass, freezer)
+    assert artwork == ["/art/living", "/art/kitchen"]
+    assert entry.runtime_data.art
+
+
+async def test_follow_refuses_other_entities(hass: HomeAssistant, esphome_device) -> None:
+    await add_display(hass, esphome_device)
+    with pytest.raises(vol.Invalid):
+        await follow(hass, "light.pixoo64")
+
+
+async def test_artwork_comes_from_the_player_entity(hass: HomeAssistant, esphome_device, freezer) -> None:
+    from homeassistant.components.media_player import DATA_COMPONENT, MediaPlayerEntity, MediaPlayerState
+
+    class Player(MediaPlayerEntity):
+        _attr_name = "Living room"
+        _attr_state = MediaPlayerState.PLAYING
+        _attr_media_image_url = "http://example.invalid/cover.png"
+
+        async def async_get_media_image(self):
+            return png((0, 255, 0)), "image/png"
+
+    assert await async_setup_component(hass, "media_player", {})
+    await hass.data[DATA_COMPONENT].async_add_entities([Player()])
+    entry = await add_display(hass, esphome_device)
+    await follow(hass)
+    await settle(hass, freezer)
+    gallery = entry.runtime_data
+    assert gallery.art
+    frame = Image.open(io.BytesIO(gallery.preview)).convert("RGB")
+    assert frame.getpixel((32, 32)) == (0, 255, 0)
+
+
+async def test_artwork_still_loading_when_the_player_stops_is_dropped(
+    hass: HomeAssistant, esphome_device, monkeypatch, freezer
+) -> None:
+    release = asyncio.Event()
+
+    async def slow(self):
+        await release.wait()
+        return png((255, 0, 0))
+
+    monkeypatch.setattr("custom_components.esphome_pixoo_gallery.art.ArtFollower._artwork", slow)
+    entry = await add_display(hass, esphome_device)
+    await follow(hass)
+    gallery = entry.runtime_data
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/1"})
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    hass.states.async_set("media_player.living_room", "idle", {"entity_picture": "/art/1"})
+    for _ in range(5):
+        await asyncio.sleep(0)
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    release.set()
+    await hass.async_block_till_done()
+    assert not gallery.art
+
+
+async def test_a_stale_restore_does_not_replace_a_newer_choice(hass: HomeAssistant, esphome_device) -> None:
+    entry = await add_display(hass, esphome_device)
+    gallery = entry.runtime_data
+    token = gallery.begin_auto()
+    await hass.services.async_call(DOMAIN, "show", {"text": "Newer"}, blocking=True)
+    await gallery.async_show_source("text:ffaa00:Older", token)
+    await gallery.async_clear(token)
+    assert gallery.showing
+    assert gallery.history[0]["source"] == "text:ffaa00:Newer"
+
+
+async def test_a_deleted_earlier_picture_clears_instead(
+    hass: HomeAssistant, hass_client, esphome_device, esphome_calls, artwork, freezer, tmp_path
+) -> None:
+    entry = await add_display(hass, esphome_device)
+    path = tmp_path / "media" / "gone.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(png((0, 0, 255)))
+    await hass.services.async_call(
+        DOMAIN, "show", {"media": "media-source://media_source/local/gone.png"}, blocking=True
+    )
+    await follow(hass)
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/1"})
+    await settle(hass, freezer)
+    path.unlink()
+    hass.states.async_set("media_player.living_room", "idle", {})
+    await settle(hass, freezer)
+    gallery = entry.runtime_data
+    assert not gallery.art
+    assert not gallery.showing
+    assert esphome_calls[-1].service == "pixoo64_clear"

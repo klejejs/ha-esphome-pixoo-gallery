@@ -15,6 +15,7 @@ ATTR_MEDIA = "media"
 ATTR_TEXT = "text"
 ATTR_COLOR = "color"
 ATTR_KEY = "key"
+ATTR_MEDIA_PLAYER = "media_player"
 
 DEFAULT_COLOR = (255, 170, 0)
 HISTORY_MAX = 40

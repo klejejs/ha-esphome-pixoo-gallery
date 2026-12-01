@@ -4,6 +4,7 @@
   "after_dependencies": [
     "esphome",
     "frontend",
+    "media_player",
     "media_source"
   ],
   "codeowners": [
