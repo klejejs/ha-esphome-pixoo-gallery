@@ -51,6 +51,7 @@ class PixooGalleryCard extends HTMLElement {
       this._picture = stamp;
       this._refreshPreview();
     }
+    this._fillPlayers(hass);
   }
 
   async _connect() {
@@ -68,7 +69,10 @@ class PixooGalleryCard extends HTMLElement {
       }
       this._display = display;
       this._unsubscribe = await this._hass.connection.subscribeMessage(
-        (msg) => this._setHistory(msg.history, msg.current),
+        (msg) => {
+          this._setHistory(msg.history, msg.current);
+          this._setFollow(msg.follow || "");
+        },
         { type: `${DOMAIN}/subscribe`, entry_id: display.entry_id },
       );
       this.hass = this._hass;
@@ -138,6 +142,13 @@ class PixooGalleryCard extends HTMLElement {
         .label button.all {
           background: none; color: var(--primary-color); padding: 0; font-size: 13px; border-radius: 0;
         }
+        .follow { align-items: center; }
+        .follow label { font-size: 14px; color: var(--secondary-text-color); flex: none; }
+        select {
+          flex: 1; min-width: 0; font: inherit; padding: 8px 10px; border-radius: 8px;
+          border: 1px solid var(--divider-color); background: var(--card-background-color);
+          color: var(--primary-text-color);
+        }
         input[type=color] {
           width: 40px; height: 38px; padding: 2px; border-radius: 8px; cursor: pointer; flex: none;
           border: 1px solid var(--divider-color); background: var(--card-background-color);
@@ -158,6 +169,10 @@ class PixooGalleryCard extends HTMLElement {
           <input type="color" title="Text colour">
           <button class="show-text">Show</button>
         </div>
+        <div class="row follow">
+          <label for="player">Album art from</label>
+          <select id="player"><option value="">Off</option></select>
+        </div>
         <div class="status"></div>
         <div class="label" hidden><span>Earlier · hold to remove</span><button class="all" hidden>Show all</button></div>
         <div class="history"></div>
@@ -171,6 +186,10 @@ class PixooGalleryCard extends HTMLElement {
     this._message = root.querySelector("input.message");
     this._color = root.querySelector("input[type=color]");
     this._textButton = root.querySelector("button.show-text");
+    this._player = root.querySelector("select");
+    this._follow = "";
+    this._players = "";
+    this._player.addEventListener("change", () => this._setPlayer(this._player.value));
     try { this._color.value = localStorage.getItem("esphome-pixoo-gallery-color") || "#ffaa00"; } catch (err) { this._color.value = "#ffaa00"; }
     this._history = root.querySelector(".history");
     this._historyLabel = root.querySelector(".label");
@@ -260,6 +279,43 @@ class PixooGalleryCard extends HTMLElement {
       .catch(() => null);
     this._thumbs.set(key, url);
     url.then((src) => { if (src) img.src = src; else this._thumbs.delete(key); });
+  }
+
+  // The player list follows the media players Home Assistant has, sorted by name.
+  _fillPlayers(hass) {
+    const players = Object.values(hass.states)
+      .filter((s) => s.entity_id.startsWith("media_player."))
+      .map((s) => [s.entity_id, s.attributes.friendly_name || s.entity_id])
+      .sort((a, b) => a[1].localeCompare(b[1]));
+    const signature = JSON.stringify(players);
+    if (signature === this._players) return;
+    this._players = signature;
+    const options = [new Option("Off", "")];
+    for (const [id, name] of players) options.push(new Option(name, id));
+    this._player.replaceChildren(...options);
+    this._setFollow(this._follow);
+  }
+
+  _setFollow(entityId) {
+    this._follow = entityId;
+    if (entityId && ![...this._player.options].some((o) => o.value === entityId)) {
+      this._player.append(new Option(entityId, entityId));
+    }
+    this._player.value = entityId;
+  }
+
+  async _setPlayer(entityId) {
+    if (!this._display) return;
+    this._player.disabled = true;
+    try {
+      await this._hass.callService(DOMAIN, "follow", { config_entry_id: this._display.entry_id, media_player: entityId });
+      this._setStatus(entityId ? "Showing the album art while it plays" : "Stopped following the player");
+    } catch (err) {
+      this._player.value = this._follow;
+      this._setStatus(String(err.message || err), true);
+    } finally {
+      this._player.disabled = false;
+    }
   }
 
   _setHistory(items, current) {

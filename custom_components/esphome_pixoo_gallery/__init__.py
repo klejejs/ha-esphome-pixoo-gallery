@@ -46,6 +46,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: GalleryConfigEntry) -> 
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         entry.runtime_data.async_unload()
+        await entry.runtime_data.async_flush()
     return unloaded
 
 

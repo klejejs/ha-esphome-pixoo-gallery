@@ -39,3 +39,13 @@ clear:
       selector:
         config_entry:
           integration: esphome_pixoo_gallery
+follow:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: esphome_pixoo_gallery
+    media_player:
+      selector:
+        entity:
+          domain: media_player

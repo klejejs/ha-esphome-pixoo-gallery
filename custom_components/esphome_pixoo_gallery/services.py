@@ -1,4 +1,4 @@
-"""Actions: show, forget and clear."""
+"""Actions: show, forget, clear and follow."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from .const import (
     ATTR_CONFIG_ENTRY_ID,
     ATTR_KEY,
     ATTR_MEDIA,
+    ATTR_MEDIA_PLAYER,
     ATTR_TEXT,
     ATTR_URL,
     DEFAULT_COLOR,
@@ -45,6 +46,9 @@ SHOW_SCHEMA = vol.All(
 )
 FORGET_SCHEMA = vol.Schema({**BASE, vol.Required(ATTR_KEY): vol.Match(r"^[0-9a-f]{12}$")})
 CLEAR_SCHEMA = vol.Schema(BASE)
+FOLLOW_SCHEMA = vol.Schema(
+    {**BASE, vol.Optional(ATTR_MEDIA_PLAYER): vol.Any(None, "", cv.entity_domain("media_player"))}
+)
 
 
 def _gallery(hass: HomeAssistant, call: ServiceCall) -> Gallery:
@@ -76,6 +80,10 @@ def async_register(hass: HomeAssistant) -> None:
     async def clear(call: ServiceCall) -> None:
         await _gallery(hass, call).async_clear()
 
+    async def follow(call: ServiceCall) -> None:
+        await _gallery(hass, call).async_follow(call.data.get(ATTR_MEDIA_PLAYER) or None)
+
     hass.services.async_register(DOMAIN, "show", show, schema=SHOW_SCHEMA)
     hass.services.async_register(DOMAIN, "forget", forget, schema=FORGET_SCHEMA)
     hass.services.async_register(DOMAIN, "clear", clear, schema=CLEAR_SCHEMA)
+    hass.services.async_register(DOMAIN, "follow", follow, schema=FOLLOW_SCHEMA)

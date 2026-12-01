@@ -78,6 +78,20 @@
           "description": "Needed only when more than one display is set up."
         }
       }
+    },
+    "follow": {
+      "name": "Follow a media player",
+      "description": "Shows the album art of what a media player plays, changing with each track. Leave the media player empty to stop. Showing or clearing anything else also stops it.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Display",
+          "description": "Needed only when more than one display is set up."
+        },
+        "media_player": {
+          "name": "Media player",
+          "description": "The player to follow. Paused keeps the art; off, idle or standby brings back the earlier picture."
+        }
+      }
     }
   }
 }
