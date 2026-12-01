@@ -86,13 +86,14 @@ class ArtFollower:
             await self.gallery.async_end_art()
 
     async def _show(self, picture: str) -> None:
+        token = self.gallery.begin_auto()
         data = await self._artwork()
         current = self.hass.states.get(self.entity_id)
         # Skip it if the track changed again while the artwork was loading; that change has its own update.
         if data is None or current is None or current.attributes.get("entity_picture") != picture:
             return
         try:
-            await self.gallery.async_show_art(self, data)
+            await self.gallery.async_show_art(token, data)
         except HomeAssistantError as err:
             _LOGGER.warning("Could not show the artwork of %s: %s", self.entity_id, err)
             return

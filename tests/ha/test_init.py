@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 from datetime import timedelta
 from types import SimpleNamespace
@@ -316,3 +317,68 @@ async def test_artwork_comes_from_the_player_entity(hass: HomeAssistant, esphome
     assert gallery.art
     frame = Image.open(io.BytesIO(gallery.preview)).convert("RGB")
     assert frame.getpixel((32, 32)) == (0, 255, 0)
+
+
+async def test_artwork_still_loading_when_the_player_stops_is_dropped(
+    hass: HomeAssistant, esphome_device, monkeypatch, freezer
+) -> None:
+    release = asyncio.Event()
+
+    async def slow(self):
+        await release.wait()
+        return png((255, 0, 0))
+
+    monkeypatch.setattr("custom_components.esphome_pixoo_gallery.art.ArtFollower._artwork", slow)
+    entry = await add_display(hass, esphome_device)
+    await follow(hass)
+    gallery = entry.runtime_data
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/1"})
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    hass.states.async_set("media_player.living_room", "idle", {"entity_picture": "/art/1"})
+    for _ in range(5):
+        await asyncio.sleep(0)
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    release.set()
+    await hass.async_block_till_done()
+    assert not gallery.art
+
+
+async def test_a_stale_restore_does_not_replace_a_newer_choice(hass: HomeAssistant, esphome_device) -> None:
+    entry = await add_display(hass, esphome_device)
+    gallery = entry.runtime_data
+    token = gallery.begin_auto()
+    await hass.services.async_call(DOMAIN, "show", {"text": "Newer"}, blocking=True)
+    await gallery.async_show_source("text:ffaa00:Older", token)
+    await gallery.async_clear(token)
+    assert gallery.showing
+    assert gallery.history[0]["source"] == "text:ffaa00:Newer"
+
+
+async def test_a_deleted_earlier_picture_clears_instead(
+    hass: HomeAssistant, hass_client, esphome_device, esphome_calls, artwork, freezer, tmp_path
+) -> None:
+    entry = await add_display(hass, esphome_device)
+    path = tmp_path / "media" / "gone.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(png((0, 0, 255)))
+    await hass.services.async_call(
+        DOMAIN, "show", {"media": "media-source://media_source/local/gone.png"}, blocking=True
+    )
+    await follow(hass)
+    hass.states.async_set("media_player.living_room", "playing", {"entity_picture": "/art/1"})
+    await settle(hass, freezer)
+    path.unlink()
+    hass.states.async_set("media_player.living_room", "idle", {})
+    await settle(hass, freezer)
+    gallery = entry.runtime_data
+    assert not gallery.art
+    assert not gallery.showing
+    assert esphome_calls[-1].service == "pixoo64_clear"

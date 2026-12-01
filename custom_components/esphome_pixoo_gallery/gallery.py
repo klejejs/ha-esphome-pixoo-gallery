@@ -65,6 +65,9 @@ class Gallery:
         # The media player whose album art is shown while it plays.
         self.follow: str | None = None
         self._follower: ArtFollower | None = None
+        # Bumped by every choice of what to show. Automatic changes (album art, going back after it) take a
+        # token when they start and are dropped if anything else was chosen while they loaded.
+        self._choice = 0
         self.strip: bytes | None = None
         self.preview: bytes | None = None
         self.updated: datetime | None = None
@@ -111,44 +114,50 @@ class Gallery:
 
     # Showing
 
-    async def async_show_source(self, source: str, by_hand: bool = True) -> None:
+    async def async_show_source(self, source: str, token: int | None = None) -> None:
         """Show a history source again: a link, a media item or a text."""
         if source.startswith("text:"):
             text, rgb = convert.parse_text_source(source)
-            await self.async_show_text(text, rgb, by_hand)
+            await self.async_show_text(text, rgb, token)
         elif source.startswith(MEDIA_PREFIX):
-            await self.async_show_media(source, by_hand)
+            await self.async_show_media(source, token)
         else:
-            await self.async_show_url(source, by_hand)
+            await self.async_show_url(source, token)
 
-    async def async_show_url(self, url: str, by_hand: bool = True) -> None:
+    async def async_show_url(self, url: str, token: int | None = None) -> None:
         if not url.startswith(("http://", "https://")):
             raise HomeAssistantError("A link has to start with http:// or https://")
         data = await self._download(url)
         result = await self._convert_image(data)
-        await self._show(url, result, by_hand)
+        await self._show(url, result, token)
 
-    async def async_show_media(self, media_id: str, by_hand: bool = True) -> None:
+    async def async_show_media(self, media_id: str, token: int | None = None) -> None:
         path = self._media_path(media_id)
         data = await self.hass.async_add_executor_job(_read_limited, path)
         result = await self._convert_image(data)
-        await self._show(media_id, result, by_hand)
+        await self._show(media_id, result, token)
 
-    async def async_show_text(self, text: str, rgb: tuple[int, int, int], by_hand: bool = True) -> None:
+    async def async_show_text(self, text: str, rgb: tuple[int, int, int], token: int | None = None) -> None:
         text = convert.clean_text(text)
         if not text:
             raise HomeAssistantError("The text is empty")
         result = await self.hass.async_add_executor_job(convert.convert_text, text, rgb)
-        await self._show(convert.text_source(text, rgb), result, by_hand)
+        await self._show(convert.text_source(text, rgb), result, token)
 
     # Album art stays out of the history and leaves the light as it is, so a night automation still wins.
     # Showing or clearing anything by hand stops following the player.
+
+    @callback
+    def begin_auto(self) -> int:
+        self._choice += 1
+        return self._choice
 
     async def async_follow(self, entity_id: str | None) -> None:
         """Follow a media player's album art, or stop with None."""
         if entity_id == self.follow:
             return
         self._stop_follower()
+        self.begin_auto()
         self.follow = entity_id
         self._save()
         self._notify()
@@ -168,11 +177,10 @@ class Gallery:
             self._follower.async_stop()
             self._follower = None
 
-    async def async_show_art(self, follower: ArtFollower, data: bytes) -> None:
+    async def async_show_art(self, token: int, data: bytes) -> None:
         result = await self._convert_image(data)
         async with self._lock:
-            # The player was changed or dropped while the art was converting.
-            if follower is not self._follower:
+            if token != self._choice:
                 return
             await self.hass.async_add_executor_job(self._write, None, result)
             self.strip, self.preview = result.strip, result.preview
@@ -188,16 +196,18 @@ class Gallery:
 
     async def async_end_art(self) -> None:
         """Go back to what was shown before the album art, or clear the display."""
+        # Also drops album art that is still loading.
+        token = self.begin_auto()
         if not self.art:
             return
         entry = next((h for h in self.history if h["key"] == self.before_art), None)
         if entry is not None:
             try:
-                await self.async_show_source(entry["source"], by_hand=False)
+                await self.async_show_source(entry["source"], token)
                 return
-            except HomeAssistantError as err:
+            except (HomeAssistantError, OSError) as err:
                 _LOGGER.warning("Could not show the earlier picture again: %s", err)
-        await self.async_clear(by_hand=False)
+        await self.async_clear(token)
 
     async def async_forget(self, key: str) -> None:
         async with self._lock:
@@ -206,10 +216,13 @@ class Gallery:
             self._save()
         self._notify()
 
-    async def async_clear(self, by_hand: bool = True) -> None:
-        if by_hand:
+    async def async_clear(self, token: int | None = None) -> None:
+        if token is None:
             self._stop_follower()
             self.follow = None
+            self.begin_auto()
+        elif token != self._choice:
+            return
         await self.hass.services.async_call(
             "esphome", f"{self.entry.data[CONF_ACTION_PREFIX]}_clear", {}, blocking=True
         )
@@ -220,9 +233,15 @@ class Gallery:
         self._save()
         self._notify()
 
-    async def _show(self, source: str, result: convert.Converted, by_hand: bool = True) -> None:
+    async def _show(self, source: str, result: convert.Converted, token: int | None = None) -> None:
         key = convert.history_key(source)
         async with self._lock:
+            if token is not None and token != self._choice:
+                return
+            if token is None:
+                self._stop_follower()
+                self.follow = None
+                self.begin_auto()
             await self.hass.async_add_executor_job(self._write, key, result)
             self.strip, self.preview = result.strip, result.preview
             self.updated = dt_util.utcnow()
@@ -235,12 +254,9 @@ class Gallery:
             self.showing = True
             self.art = False
             self.before_art = None
-            if by_hand:
-                self._stop_follower()
-                self.follow = None
             self._save()
         self._notify()
-        if by_hand:
+        if token is None:
             await self._turn_on_light()
         await self._send(result.delay_ms)
 
